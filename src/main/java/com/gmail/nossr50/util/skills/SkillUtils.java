@@ -31,6 +31,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.Recipe;
 import org.bukkit.inventory.ShapedRecipe;
 import org.bukkit.inventory.ShapelessRecipe;
+import org.bukkit.inventory.meta.Damageable;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.potion.PotionEffect;
 import org.jetbrains.annotations.NotNull;
@@ -306,15 +307,56 @@ public final class SkillUtils {
         }
 
         Material type = itemStack.getType();
-        short maxDurability =
-                mcMMO.getRepairableManager().isRepairable(type) ? mcMMO.getRepairableManager()
+        ItemMeta itemMeta = itemStack.getItemMeta();
+        Damageable damageable = itemMeta instanceof Damageable ? (Damageable) itemMeta : null;
+        // hasMaxDamage()/getMaxDamage() only exist on 1.20.5+; older servers use the legacy path
+        boolean hasCustomMax = damageable != null
+                && mcMMO.getCompatibilityManager().getMinecraftGameVersion().isAtLeast(1, 20, 5)
+                && damageable.hasMaxDamage();
+        int maxDurability = hasCustomMax
+                ? damageable.getMaxDamage()
+                : mcMMO.getRepairableManager().isRepairable(type) ? mcMMO.getRepairableManager()
                         .getRepairable(type).getMaximumDurability() : type.getMaxDurability();
-        durabilityModifier = (int) Math.min(durabilityModifier * (0.6 + 0.4 / (
-                        itemStack.getEnchantmentLevel(mcMMO.p.getEnchantmentMapper().getUnbreaking()) + 1)),
+        int currentDamage = damageable != null ? damageable.getDamage() : itemStack.getDurability();
+
+        int newDamage = applyArmorDurabilityDamage(currentDamage, maxDurability, durabilityModifier,
+                itemStack.getEnchantmentLevel(mcMMO.p.getEnchantmentMapper().getUnbreaking()),
+                maxDamageModifier);
+
+        // Never write less wear than the item already has (custom max can be below the material cap)
+        if (newDamage == currentDamage) {
+            return;
+        }
+
+        if (hasCustomMax) {
+            damageable.setDamage(newDamage);
+            itemStack.setItemMeta(itemMeta);
+        } else {
+            itemStack.setDurability((short) newDamage);
+        }
+    }
+
+    /**
+     * Applies Armor Impact durability damage to an item's damage value, honoring its actual max damage.
+     *
+     * @param currentDamage the item's current damage
+     * @param maxDurability the item's actual maximum damage
+     * @param durabilityModifier the raw amount of durability damage
+     * @param unbreakingLevel the item's Unbreaking level
+     * @param maxDamageModifier the amount to adjust the max damage by
+     * @return the new damage value, never lower than the current damage
+     */
+    static int applyArmorDurabilityDamage(int currentDamage, int maxDurability,
+            double durabilityModifier, int unbreakingLevel, double maxDamageModifier) {
+        durabilityModifier = (int) Math.min(durabilityModifier * (0.6 + 0.4 / (unbreakingLevel + 1)),
                 maxDurability * maxDamageModifier);
 
-        itemStack.setDurability(
-                (short) Math.min(itemStack.getDurability() + durabilityModifier, maxDurability));
+        if (currentDamage >= maxDurability) {
+            return currentDamage;
+        }
+
+        return (int) Math.max(currentDamage,
+                Math.min(currentDamage + durabilityModifier, maxDurability));
     }
 
     @Nullable
